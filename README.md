@@ -16,6 +16,34 @@
 - **WebUI 配置**：所有行为通过 `_conf_schema.json` 暴露在插件配置面板，无需改代码。
 - **健壮性**：所有发送都有异常兜底，单条消息失败不会影响插件运行。
 
+## 平台兼容性
+
+已针对 OneBot v11 与 QQ 官方机器人分别适配，差异由 `core/platforms.py` 统一处理：
+
+| 能力 | OneBot v11（aiocqhttp） | QQ 官方机器人（qq_official / webhook） |
+| --- | --- | --- |
+| 用户标识 | QQ 号（数字） | openid（长字符串，按机器人维度唯一） |
+| 回复时 @ 用户 | 支持 | 不支持，自动改为纯文本 |
+| 私聊主动消息 | 无限制 | 受官方主动消息配额限制 |
+| 群聊回复 | 无限制 | 仅 5 分钟被动窗口，超时平台会丢弃 |
+| 平台实例自定义 ID | 自动适配 | 自动适配 |
+
+### OneBot v11 配置
+
+1. `owner_ids` 填管理员的 QQ 号，例如 `["3524815759"]`。
+2. 无需其他配置，`/回复` 会自动 @ 用户。
+3. 群聊场景回复会发回原群并 @ 用户（需适配器支持）。
+
+### QQ 官方机器人配置
+
+1. 添加机器人后，管理员先私聊机器人发送 `/留言帮助`，复制其中的 **你的 ID**（openid）。
+2. 把该 openid 填入 `owner_ids`（不是 QQ 号）。
+3. 重载插件后，用户留言即可推送到管理员私聊。
+4. 群聊留言只有在用户发言后 **5 分钟内**回复才保证送达；超时插件会提示管理员。
+5. 私聊主动消息受官方配额限制，配额耗尽时插件会提示失败原因。
+
+> 平台实例 ID 可自定义（如 `qq_bot_main`），插件会自动从会话标识推导，无需手写 UMO。
+
 ## 安装
 
 ### 方式一：插件市场
@@ -120,6 +148,15 @@ A：只有 `aiocqhttp` / `qq_official` 且用户 ID 为纯数字时才会 @，�
 **Q：用户说没收到回复？**
 A：用 `/工单详情 <工单号>` 确认消息已发出。若用户退群或删除会话，主动消息会失败，插件会在管理员侧提示。
 
+**Q：QQ 官方机器人回复群里的用户没反应？**
+A：官方群聊只允许 5 分钟被动消息窗口，超时后平台会静默丢弃。请让用户重新发一条留言后再回复，插件会在超时回复时给出提示。
+
+**Q：QQ 官方的管理员 ID 填什么？**
+A：填 openid，不是 QQ 号。管理员私聊机器人发送 `/留言帮助`，消息里会显示「你的 ID」，复制到 `owner_ids` 即可。
+
+**Q：OneBot 下 @ 不到用户？**
+A：确认 `enable_at` 开启、用户 ID 为纯数字，且适配器支持 `at` 消息段；失败时插件会自动降级为纯文本。
+
 **Q：想清空所有工单？**
 A：停止 AstrBot 后删除 `data/plugin_data/astrbot_plugin_master/tickets.db` 即可。
 
@@ -127,7 +164,7 @@ A：停止 AstrBot 后删除 `data/plugin_data/astrbot_plugin_master/tickets.db`
 
 ```bash
 pip install pytest ruff
-python -m pytest -q      # 42 个用例，无需安装 AstrBot
+python -m pytest -q      # 55 个用例，无需安装 AstrBot
 python -m ruff check .
 python -m ruff format --check .
 ```
@@ -139,6 +176,7 @@ main.py              # 插件入口：指令、生命周期、发送逻辑
 core/config.py       # 配置收敛与校验
 core/models.py       # 工单 / 消息数据模型
 core/parsing.py      # 指令解析、富媒体摘要、截断（纯函数）
+core/platforms.py    # OneBot / QQ 官方平台能力适配
 core/ratelimit.py    # 滑动窗口限流
 core/store.py        # SQLite 持久化
 core/messages.py     # 文案模板

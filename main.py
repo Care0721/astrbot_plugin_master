@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -41,6 +42,14 @@ from .core.messages import (
 )
 from .core.models import Direction, Ticket
 from .core.parsing import parse_reply_payload, strip_command, summarize_components, truncate
+from .core.platforms import (
+    is_limited_group,
+    is_qq_official,
+    normalize,
+    passive_window_expired,
+    platform_id_from_umo,
+    supports_at,
+)
 from .core.ratelimit import SlidingWindowLimiter
 from .core.store import TicketStore
 
@@ -155,7 +164,7 @@ class ContactOwnerPlugin(Star):
                 user_id=sender_id,
                 user_name=event.get_sender_name() or "",
                 umo=event.unified_msg_origin,
-                platform=event.get_platform_name() or "",
+                platform=normalize(event.get_platform_name()),
                 group_id=event.get_group_id() or "",
             )
             self.store.add_message(ticket.id, Direction.INBOUND, content)
@@ -212,14 +221,32 @@ class ContactOwnerPlugin(Star):
                 yield event.plain_result(ticket_not_found_text(target))
                 return
 
+            # QQ 官方群聊只有 5 分钟被动窗口，超出后主动消息会被平台丢弃
+            window_warning = is_limited_group(
+                ticket.platform, ticket.group_id
+            ) and passive_window_expired(ticket.updated_at, time.time())
+
             if not await self._send_to_user(ticket, content):
+                hint = ""
+                if is_qq_official(ticket.platform):
+                    hint = (
+                        "\nQQ 官方机器人的主动消息有配额与 5 分钟窗口限制，"
+                        "可让用户重新发一条留言后再回复。"
+                    )
                 yield event.plain_result(
-                    f"❌ 回复失败：无法向 {ticket.umo} 发送消息。\n用户可能已删除会话或适配器离线。"
+                    f"❌ 回复失败：无法向 {ticket.umo} 发送消息。\n"
+                    f"用户可能已删除会话或适配器离线。{hint}"
                 )
                 return
 
             self.store.add_message(ticket.id, Direction.OUTBOUND, content)
-            yield event.plain_result(f"🚀 已回复 #{ticket.public_id}（{ticket.display_user}）")
+            message = f"🚀 已回复 #{ticket.public_id}（{ticket.display_user}）"
+            if window_warning:
+                message += (
+                    "\n⚠️ 该工单来自 QQ 官方群聊，距用户最后发言已超过 4 分 30 秒，"
+                    "被动消息窗口可能已关闭，用户未必能收到。"
+                )
+            yield event.plain_result(message)
         except Exception:
             logger.exception("[联系管理员] 回复用户失败")
             yield event.plain_result("❌ 回复时出错，请稍后重试。")
@@ -297,11 +324,18 @@ class ContactOwnerPlugin(Star):
             "用户：/联系主人 <内容> 发起留言",
             "用户：/我的工单 查看自己的工单",
             "用户：/关闭工单 <工单号> 结束自己的工单",
+            "",
+            "— 你的身份信息 —",
+            f"平台：{event.get_platform_name() or '未知'}",
+            f"你的 ID：{event.get_sender_id()}",
+            f"当前会话：{event.unified_msg_origin}",
         ]
         if self._is_owner(event):
             self._remember_owner(event)
             lines.extend(
                 [
+                    "",
+                    "— 管理员指令 —",
                     "主人：/工单 查看待处理列表",
                     "主人：/工单详情 <工单号> 查看对话",
                     "主人：/回复 <工单号|用户ID> <内容> 回复用户",
@@ -362,10 +396,12 @@ class ContactOwnerPlugin(Star):
             logger.exception("[联系管理员] 读取主人会话失败")
 
         if not targets:
-            platform = event.get_platform_name() or ""
-            if platform:
+            # 用 umo 第一段（平台实例 ID）而不是适配器类型名：
+            # QQ 官方、OneBot 都允许用户自定义平台实例 ID。
+            platform_id = platform_id_from_umo(event.unified_msg_origin)
+            if platform_id:
                 for owner_id in self.cfg.owner_ids:
-                    add(f"{platform}:FriendMessage:{owner_id}")
+                    add(f"{platform_id}:FriendMessage:{owner_id}")
 
         return targets
 
@@ -407,8 +443,12 @@ class ContactOwnerPlugin(Star):
 
     @staticmethod
     def _supports_at(ticket: Ticket) -> bool:
-        """仅在确认支持 @ 且用户 ID 为数字时尝试 @。"""
-        return ticket.platform in {"aiocqhttp", "telegram"} and ticket.user_id.isdigit()
+        """仅在确认支持 @ 且用户 ID 为数字时尝试 @。
+
+        OneBot / Telegram 支持；QQ 官方机器人不支持 At 组件，
+        企业微信、钉钉等同样不支持，统一走纯文本。
+        """
+        return supports_at(ticket.platform) and ticket.user_id.isdigit()
 
     async def _send(self, umo: str, chain: MessageChain) -> bool:
         """发送消息并吞掉异常，返回是否成功。"""

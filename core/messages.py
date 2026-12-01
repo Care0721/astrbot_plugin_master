@@ -9,6 +9,7 @@ from collections.abc import Sequence
 
 from .models import Direction, Ticket, TicketMessage
 from .parsing import format_timestamp, truncate
+from .platforms import is_limited_group
 
 _SEPARATOR = "────────────"
 _MAX_LINE = 200
@@ -33,6 +34,9 @@ def scene_label(ticket: Ticket) -> str:
 
 def new_ticket_text(ticket: Ticket, content: str) -> str:
     """推送给主人的新留言文案。"""
+    footer = f"回复：/回复 {ticket.public_id} 内容"
+    if is_limited_group(ticket.platform, ticket.group_id):
+        footer += "\n⚠️ QQ 官方群聊只有 5 分钟被动窗口，请尽快回复。"
     return (
         f"📩 新留言 #{ticket.public_id}\n"
         f"来自：{ticket.display_user}\n"
@@ -40,7 +44,7 @@ def new_ticket_text(ticket: Ticket, content: str) -> str:
         f"{_SEPARATOR}\n"
         f"{content}\n"
         f"{_SEPARATOR}\n"
-        f"回复：/回复 {ticket.public_id} 内容"
+        f"{footer}"
     )
 
 
@@ -87,6 +91,8 @@ def ticket_detail_text(ticket: Ticket, messages: Sequence[TicketMessage]) -> str
     header.append(_SEPARATOR)
     if ticket.is_open:
         header.append(f"回复：/回复 {ticket.public_id} 内容")
+        if is_limited_group(ticket.platform, ticket.group_id):
+            header.append("⚠️ QQ 官方群聊仅 5 分钟被动窗口，超时后用户可能收不到。")
     else:
         header.append("该工单已关闭，用户再次留言会创建新工单。")
     return "\n".join(header)

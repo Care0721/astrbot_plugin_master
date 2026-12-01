@@ -3,7 +3,7 @@
     "type": "list",
     "default": ["3524815759"],
     "description": "主人 / 管理员 ID 列表",
-    "hint": "接收留言的账号 ID（QQ 号、TG 用户 ID 等）。列表中的每个 ID 都能使用 /回复、/工单 等管理指令。",
+    "hint": "接收留言的账号 ID。OneBot 填 QQ 号；QQ 官方机器人填 openid（管理员私聊发 /留言帮助 可查看）。列表中的每个 ID 都能使用 /回复、/工单 等管理指令。",
     "obvious_hint": true
   },
   "owner_umos": {
