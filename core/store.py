@@ -83,7 +83,10 @@ class TicketStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
+            # 并发写入时等待而不是直接抛 database is locked
+            self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.executescript(_SCHEMA)
+            self._migrate_open_ticket_index()
             self._conn.commit()
 
         self.ttl_seconds = max(1, int(ttl_days)) * 86400
@@ -136,33 +139,64 @@ class TicketStore:
                 )
 
             public_id = self._new_public_id_locked()
-            cursor = self._conn.execute(
-                """
-                INSERT INTO tickets
-                    (public_id, user_id, user_name, umo, platform, group_id,
-                     status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    public_id,
-                    user_id,
-                    user_name,
-                    umo,
-                    platform,
-                    group_id,
-                    TicketStatus.OPEN.value,
-                    now,
-                    now,
-                ),
-            )
-            self._conn.commit()
-            ticket_id = int(cursor.lastrowid or 0)
+            try:
+                cursor = self._conn.execute(
+                    """
+                    INSERT INTO tickets
+                        (public_id, user_id, user_name, umo, platform, group_id,
+                         status, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        public_id,
+                        user_id,
+                        user_name,
+                        umo,
+                        platform,
+                        group_id,
+                        TicketStatus.OPEN.value,
+                        now,
+                        now,
+                    ),
+                )
+                self._conn.commit()
+                ticket_id = int(cursor.lastrowid or 0)
+            except sqlite3.IntegrityError:
+                # 并发插入触发唯一索引：回滚后复用已存在的那张工单
+                self._conn.rollback()
+                row = self._conn.execute(
+                    _SELECT_TICKET
+                    + """
+                    WHERE t.user_id = ? AND t.umo = ? AND t.status = ?
+                    ORDER BY t.updated_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, umo, TicketStatus.OPEN.value),
+                ).fetchone()
+                if row is None:
+                    raise
+                return self._row_to_ticket(row)
 
             row = self._conn.execute(_SELECT_TICKET + " WHERE t.id = ?", (ticket_id,)).fetchone()
             return self._row_to_ticket(row)
 
-    def add_message(self, ticket_id: int, direction: Direction, content: str) -> None:
-        """追加一条工单消息，并刷新工单活跃时间。"""
+    def add_message(
+        self,
+        ticket_id: int,
+        direction: Direction,
+        content: str,
+        *,
+        reopen: bool = True,
+    ) -> None:
+        """追加一条工单消息，并刷新工单活跃时间。
+
+        Args:
+            ticket_id: 工单内部 ID。
+            direction: 消息方向。
+            content: 消息内容。
+            reopen: 是否把已关闭工单重新置为处理中；主人回复时传 ``False``，
+                避免「关闭后又回复」把工单重新拉回待处理列表。
+        """
         now = time.time()
         with self._lock:
             self._conn.execute(
@@ -172,10 +206,15 @@ class TicketStore:
                 """,
                 (ticket_id, direction.value, content, now),
             )
-            self._conn.execute(
-                "UPDATE tickets SET updated_at = ?, status = ? WHERE id = ?",
-                (now, TicketStatus.OPEN.value, ticket_id),
-            )
+            if reopen:
+                self._conn.execute(
+                    "UPDATE tickets SET updated_at = ?, status = ? WHERE id = ?",
+                    (now, TicketStatus.OPEN.value, ticket_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket_id)
+                )
             self._conn.commit()
 
     def close_ticket(self, public_id: str) -> Ticket | None:
@@ -295,22 +334,44 @@ class TicketStore:
             )
             self._conn.commit()
 
-    def list_owner_sessions(self, limit: int = 5) -> list[str]:
-        """返回最近活跃的主人会话列表。"""
+    def list_owner_sessions(self, limit: int = 5, *, max_age_days: int = 30) -> list[str]:
+        """返回最近活跃的主人会话列表。
+
+        Args:
+            limit: 最多返回条数。
+            max_age_days: 超过该天数未活跃的会话会被忽略，避免换号后仍推到旧会话。
+        """
+        cutoff = time.time() - max(1, int(max_age_days)) * 86400
         with self._lock:
             rows = self._conn.execute(
-                "SELECT umo FROM owner_sessions ORDER BY updated_at DESC LIMIT ?",
-                (max(1, int(limit)),),
+                """
+                SELECT umo FROM owner_sessions
+                WHERE updated_at >= ?
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (cutoff, max(1, int(limit))),
             ).fetchall()
         return [str(row["umo"]) for row in rows]
 
     # --------------------------------------------------------------- 维护
 
     def purge_expired(self, ttl_days: int | None = None) -> int:
-        """清理超过保留期的已关闭工单，返回删除数量。"""
+        """清理过期数据，返回删除的工单数量。
+
+        超过保留期仍处于处理中的工单会先被关闭（避免僵尸工单长期占用列表），
+        随后统一删除超过保留期的已关闭工单。
+        """
         days = self.ttl_seconds // 86400 if ttl_days is None else max(1, int(ttl_days))
         cutoff = time.time() - days * 86400
         with self._lock:
+            self._conn.execute(
+                """
+                UPDATE tickets SET status = ?
+                WHERE status = ? AND updated_at < ?
+                """,
+                (TicketStatus.CLOSED.value, TicketStatus.OPEN.value, cutoff),
+            )
             cursor = self._conn.execute(
                 "DELETE FROM tickets WHERE status = ? AND updated_at < ?",
                 (TicketStatus.CLOSED.value, cutoff),
@@ -327,6 +388,33 @@ class TicketStore:
                 pass
 
     # --------------------------------------------------------------- 内部
+
+    def _migrate_open_ticket_index(self) -> None:
+        """保证同一 (用户, 会话) 只有一张处理中的工单。
+
+        旧版本可能因并发写入产生重复工单，这里先关闭较旧的重复项，
+        再建立部分唯一索引，从数据库层杜绝重复建单。
+        """
+        try:
+            self._conn.execute(
+                """
+                UPDATE tickets SET status = ?
+                WHERE status = ?
+                  AND id NOT IN (
+                      SELECT MAX(id) FROM tickets WHERE status = ? GROUP BY user_id, umo
+                  )
+                """,
+                (TicketStatus.CLOSED.value, TicketStatus.OPEN.value, TicketStatus.OPEN.value),
+            )
+            self._conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_open_unique
+                ON tickets(user_id, umo) WHERE status = 'open'
+                """
+            )
+        except sqlite3.Error:
+            # 旧库存在异常数据时不阻塞插件加载，退化为应用层去重
+            pass
 
     def _new_public_id_locked(self) -> str:
         """生成不重复的短工单号（调用方需持有锁）。"""

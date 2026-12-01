@@ -2,7 +2,7 @@ name: astrbot_plugin_master
 display_name: 联系管理员（工单）
 short_desc: 用户与管理员双向留言，支持工单、持久化、限流与跨平台回复
 desc: 用户通过 /联系主人 留言，管理员用 /回复 工单号 内容 回复。留言持久化到 SQLite，重启不丢失；支持工单列表、详情、关闭、限流防刷、图片与语音摘要转发，并可在 WebUI 中配置主人 ID 与各项行为。
-version: v8.1.0
+version: v8.2.0
 author: Care
 repo: https://github.com/Care0721/astrbot_plugin_master
 astrbot_version: ">=4.0.0"

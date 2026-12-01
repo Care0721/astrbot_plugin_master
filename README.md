@@ -15,6 +15,7 @@
 - **富媒体摘要**：图片、语音、文件等非文本消息会转成 `[图片]`、`[文件: xx]` 摘要，图片可附带直链。
 - **WebUI 配置**：所有行为通过 `_conf_schema.json` 暴露在插件配置面板，无需改代码。
 - **开箱即用**：管理员 ID 默认留空，自动继承 AstrBot 全局管理员（`admins_id`）。
+- **排版自适应**：QQ 官方走 Markdown（加粗 / 引用），OneBot 等纯文本平台自动降级，长度上限按平台收紧。
 - **健壮性**：所有发送都有异常兜底，单条消息失败不会影响插件运行。
 
 ## 平台兼容性
@@ -25,6 +26,7 @@
 | --- | --- | --- |
 | 用户标识 | QQ 号（数字） | openid（长字符串，按机器人维度唯一） |
 | 回复时 @ 用户 | 支持 | 不支持，自动改为纯文本 |
+| 文案排版 | 纯文本 + 分隔线，单条上限 1500 字 | Markdown 加粗 + 引用，单条上限 900 字 |
 | 私聊主动消息 | 无限制 | 受官方主动消息配额限制 |
 | 群聊回复 | 无限制 | 仅 5 分钟被动窗口，超时平台会丢弃 |
 | 平台实例自定义 ID | 自动适配 | 自动适配 |
@@ -103,7 +105,7 @@ Bot ：✅ 留言已送达主人（工单 #A2K7QM）。
 | `owner_umos` | list | `[]` | 管理员会话 UMO，格式 `平台:消息类型:会话ID`；留空则自动学习 |
 | `allow_global_admin` | bool | `true` | 是否允许 AstrBot 全局管理员使用管理指令 |
 | `enable_at` | bool | `true` | 回复时是否 @ 用户（仅 QQ 个人号等支持 @ 的平台） |
-| `max_content_length` | int | `1000` | 单条留言最大字符数 |
+| `max_content_length` | int | `1000` | 单条留言最大字符数；实际还受平台上限约束（QQ 官方 900、其他 1500） |
 | `rate_limit_count` | int | `5` | 限流窗口内允许的留言条数，`0` 关闭限流 |
 | `rate_limit_window` | int | `60` | 限流窗口长度（秒） |
 | `ticket_ttl_days` | int | `30` | 已关闭工单保留天数，超期自动清理 |
@@ -174,7 +176,7 @@ A：停止 AstrBot 后删除 `data/plugin_data/astrbot_plugin_master/tickets.db`
 
 ```bash
 pip install pytest ruff
-python -m pytest -q      # 61 个用例，无需安装 AstrBot
+python -m pytest -q      # 78 个用例，无需安装 AstrBot
 python -m ruff check .
 python -m ruff format --check .
 ```

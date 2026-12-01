@@ -10,6 +10,8 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 _LEADING_SLASH = re.compile(r"^[/／]\s*")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MULTI_BLANK_LINES = re.compile(r"\n{3,}")
 
 # 非文本消息在转发文案中的占位标记。
 _COMPONENT_LABELS: dict[str, str] = {
@@ -142,6 +144,24 @@ def truncate(text: str, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text
     return text[: max(0, limit - 1)] + "…"
+
+
+def sanitize_text(text: str | None, *, max_blank_lines: int = 2) -> str:
+    """清理用户输入中的控制字符，统一换行并压缩多余空行。
+
+    Args:
+        text: 原始文本。
+        max_blank_lines: 连续换行最多保留的个数（2 表示保留一个空行）。
+
+    Returns:
+        清理后的文本（已去除首尾空白）。
+    """
+    if not text:
+        return ""
+    cleaned = _CONTROL_CHARS.sub("", str(text))
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _MULTI_BLANK_LINES.sub("\n" * max(1, max_blank_lines), cleaned)
+    return cleaned.strip()
 
 
 def format_timestamp(timestamp: float, *, with_year: bool = False) -> str:

@@ -122,3 +122,67 @@ def test_persistence_across_reopen(tmp_path):
         assert restored.message_count == 1
     finally:
         second.close()
+
+
+def test_add_message_without_reopen_keeps_closed(store):
+    ticket = _create(store)
+    store.close_ticket(ticket.public_id)
+    store.add_message(ticket.id, Direction.OUTBOUND, "补充说明", reopen=False)
+
+    refreshed = store.get_by_public_id(ticket.public_id)
+    assert refreshed is not None
+    assert refreshed.status is TicketStatus.CLOSED
+    assert refreshed.message_count == 1
+
+
+def test_purge_closes_and_removes_stale_open(store):
+    ticket = _create(store)
+    old = time.time() - 40 * 86400
+    with store._lock:
+        store._conn.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (old, ticket.id))
+        store._conn.commit()
+
+    store.purge_expired(30)
+    assert store.get_by_public_id(ticket.public_id) is None
+
+
+def test_migration_closes_duplicate_open_tickets(tmp_path):
+    path = tmp_path / "tickets.db"
+    first = TicketStore(path)
+    with first._lock:
+        first._conn.execute("DROP INDEX IF EXISTS idx_tickets_open_unique")
+        now = time.time()
+        for public_id in ("AAA111", "BBB222"):
+            first._conn.execute(
+                """
+                INSERT INTO tickets
+                    (public_id, user_id, user_name, umo, platform, group_id,
+                     status, created_at, updated_at)
+                VALUES (?, '7', '重复', 'aiocqhttp:FriendMessage:7', 'aiocqhttp', '', 'open', ?, ?)
+                """,
+                (public_id, now, now),
+            )
+        first._conn.commit()
+    first.close()
+
+    reopened = TicketStore(path)
+    try:
+        open_tickets = reopened.list_open()
+        assert len(open_tickets) == 1
+        # 保留最新的一张
+        assert open_tickets[0].public_id == "BBB222"
+    finally:
+        reopened.close()
+
+
+def test_owner_sessions_ignore_stale(store):
+    store.remember_owner_session("aiocqhttp:FriendMessage:1", "aiocqhttp")
+    old = time.time() - 60 * 86400
+    with store._lock:
+        store._conn.execute(
+            "UPDATE owner_sessions SET updated_at = ? WHERE umo = ?",
+            (old, "aiocqhttp:FriendMessage:1"),
+        )
+        store._conn.commit()
+    assert store.list_owner_sessions(max_age_days=30) == []
+    assert store.list_owner_sessions(max_age_days=90) == ["aiocqhttp:FriendMessage:1"]

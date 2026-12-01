@@ -32,16 +32,25 @@ from .core.config import PluginConfig
 from .core.messages import (
     USAGE_CONTACT,
     USAGE_REPLY,
+    content_limit,
+    help_text,
     my_tickets_text,
     new_ticket_text,
     owner_reply_text,
+    profile_for,
     ticket_closed_text,
     ticket_detail_text,
     ticket_list_text,
     ticket_not_found_text,
 )
 from .core.models import Direction, Ticket
-from .core.parsing import parse_reply_payload, strip_command, summarize_components, truncate
+from .core.parsing import (
+    parse_reply_payload,
+    sanitize_text,
+    strip_command,
+    summarize_components,
+    truncate,
+)
 from .core.platforms import (
     is_limited_group,
     is_qq_official,
@@ -157,7 +166,8 @@ class ContactOwnerPlugin(Star):
                 return
 
             sender_id = str(event.get_sender_id())
-            allowed, retry_after = self.limiter.allow(sender_id)
+            # 同一用户在不同会话（私聊/不同群）独立限流
+            allowed, retry_after = self.limiter.allow(f"{event.unified_msg_origin}:{sender_id}")
             if not allowed:
                 yield event.plain_result(f"⏳ 发送太频繁，请 {retry_after:.0f} 秒后再试。")
                 return
@@ -195,7 +205,9 @@ class ContactOwnerPlugin(Star):
             tickets = self.store.list_for_user(
                 str(event.get_sender_id()), limit=self.cfg.list_page_size
             )
-            yield event.plain_result(my_tickets_text(tickets))
+            yield event.plain_result(
+                my_tickets_text(tickets, profile_for(event.get_platform_name()))
+            )
         except Exception:
             logger.exception("[联系管理员] 查询我的工单失败")
             yield event.plain_result("❌ 查询失败，请稍后重试。")
@@ -215,13 +227,20 @@ class ContactOwnerPlugin(Star):
                 yield event.plain_result(USAGE_REPLY)
                 return
 
-            target, content = parsed
-            content = truncate(content, self.cfg.max_content_length)
-
+            target, raw_content = parsed
             ticket = self._resolve_ticket(target)
             if ticket is None:
-                yield event.plain_result(ticket_not_found_text(target))
+                yield event.plain_result(
+                    ticket_not_found_text(target, profile_for(event.get_platform_name()))
+                )
                 return
+
+            # 回复渲染在用户所在平台，排版按工单记录的平台选择
+            profile = profile_for(ticket.platform)
+            content = truncate(
+                sanitize_text(raw_content),
+                content_limit(profile, self.cfg.max_content_length),
+            )
 
             # QQ 官方群聊只有 5 分钟被动窗口，超出后主动消息会被平台丢弃
             window_warning = is_limited_group(
@@ -241,7 +260,7 @@ class ContactOwnerPlugin(Star):
                 )
                 return
 
-            self.store.add_message(ticket.id, Direction.OUTBOUND, content)
+            self.store.add_message(ticket.id, Direction.OUTBOUND, content, reopen=False)
             message = f"🚀 已回复 #{ticket.public_id}（{ticket.display_user}）"
             if window_warning:
                 message += (
@@ -262,7 +281,13 @@ class ContactOwnerPlugin(Star):
             self._remember_owner(event)
 
             tickets = self.store.list_open(limit=self.cfg.list_page_size)
-            yield event.plain_result(ticket_list_text(tickets, self.store.count_open()))
+            yield event.plain_result(
+                ticket_list_text(
+                    tickets,
+                    self.store.count_open(),
+                    profile_for(event.get_platform_name()),
+                )
+            )
         except Exception:
             logger.exception("[联系管理员] 查询工单列表失败")
             yield event.plain_result("❌ 查询失败，请稍后重试。")
@@ -282,11 +307,15 @@ class ContactOwnerPlugin(Star):
 
             ticket = self._resolve_ticket(target)
             if ticket is None:
-                yield event.plain_result(ticket_not_found_text(target))
+                yield event.plain_result(
+                    ticket_not_found_text(target, profile_for(event.get_platform_name()))
+                )
                 return
 
             messages = self.store.recent_messages(ticket.id, limit=self.cfg.history_limit)
-            yield event.plain_result(ticket_detail_text(ticket, messages))
+            yield event.plain_result(
+                ticket_detail_text(ticket, messages, profile_for(event.get_platform_name()))
+            )
         except Exception:
             logger.exception("[联系管理员] 查询工单详情失败")
             yield event.plain_result("❌ 查询失败，请稍后重试。")
@@ -302,7 +331,9 @@ class ContactOwnerPlugin(Star):
 
             ticket = self._resolve_ticket(target)
             if ticket is None:
-                yield event.plain_result(ticket_not_found_text(target))
+                yield event.plain_result(
+                    ticket_not_found_text(target, profile_for(event.get_platform_name()))
+                )
                 return
 
             # 主人可关闭任意工单，用户只能关闭自己的
@@ -311,9 +342,13 @@ class ContactOwnerPlugin(Star):
 
             closed = self.store.close_ticket(ticket.public_id)
             if closed is None:
-                yield event.plain_result(ticket_not_found_text(target))
+                yield event.plain_result(
+                    ticket_not_found_text(target, profile_for(event.get_platform_name()))
+                )
                 return
-            yield event.plain_result(ticket_closed_text(closed))
+            yield event.plain_result(
+                ticket_closed_text(closed, profile_for(event.get_platform_name()))
+            )
         except Exception:
             logger.exception("[联系管理员] 关闭工单失败")
             yield event.plain_result("❌ 操作失败，请稍后重试。")
@@ -321,31 +356,21 @@ class ContactOwnerPlugin(Star):
     @filter.command("留言帮助", alias={"联系帮助"})
     async def cmd_help(self, event: AstrMessageEvent):
         """查看联系管理员插件的用法"""
-        lines = [
-            "📖 联系管理员（工单）",
-            "用户：/联系主人 <内容> 发起留言",
-            "用户：/我的工单 查看自己的工单",
-            "用户：/关闭工单 <工单号> 结束自己的工单",
-            "",
-            "— 你的身份信息 —",
-            f"平台：{event.get_platform_name() or '未知'}",
-            f"你的 ID：{event.get_sender_id()}",
-            f"当前会话：{event.unified_msg_origin}",
-        ]
-        if self._is_owner(event):
+        is_owner = self._is_owner(event)
+        if is_owner:
             self._remember_owner(event)
-            lines.extend(
-                [
-                    "",
-                    "— 管理员指令 —",
-                    "主人：/工单 查看待处理列表",
-                    "主人：/工单详情 <工单号> 查看对话",
-                    "主人：/回复 <工单号|用户ID> <内容> 回复用户",
-                    "主人：/关闭工单 <工单号> 关闭工单",
-                    f"身份来源：{'插件 owner_ids' if self.cfg.owner_ids else 'AstrBot 全局管理员（admins_id）'}",
-                ]
+        yield event.plain_result(
+            help_text(
+                is_owner=is_owner,
+                platform_name=event.get_platform_name() or "",
+                sender_id=str(event.get_sender_id()),
+                umo=event.unified_msg_origin,
+                identity_source=(
+                    "插件 owner_ids" if self.cfg.owner_ids else "AstrBot 全局管理员（admins_id）"
+                ),
+                profile=profile_for(event.get_platform_name()),
             )
-        yield event.plain_result("\n".join(lines))
+        )
 
     # ------------------------------------------------------------ 内部实现
 
@@ -430,7 +455,6 @@ class ContactOwnerPlugin(Star):
                 add(umo)
         except Exception:
             logger.exception("[联系管理员] 读取主人会话失败")
-
         if not targets:
             # 用 umo 第一段（平台实例 ID）而不是适配器类型名：
             # QQ 官方、OneBot 都允许用户自定义平台实例 ID。
@@ -453,7 +477,7 @@ class ContactOwnerPlugin(Star):
             logger.warning("[联系管理员] 没有可用的主人会话，留言未送达")
             return False
 
-        text = new_ticket_text(ticket, content)
+        text = new_ticket_text(ticket, content, profile_for(ticket.platform))
         delivered = False
         for umo in targets:
             if await self._send(umo, MessageChain().message(text)):
@@ -462,7 +486,7 @@ class ContactOwnerPlugin(Star):
 
     async def _send_to_user(self, ticket: Ticket, content: str) -> bool:
         """把主人回复发送给用户，优先 @，失败时自动降级为纯文本。"""
-        text = owner_reply_text(ticket, content)
+        text = owner_reply_text(ticket, content, profile_for(ticket.platform))
 
         if self.cfg.enable_at and self._supports_at(ticket):
             try:
@@ -487,17 +511,21 @@ class ContactOwnerPlugin(Star):
         return supports_at(ticket.platform) and ticket.user_id.isdigit()
 
     async def _send(self, umo: str, chain: MessageChain) -> bool:
-        """发送消息并吞掉异常，返回是否成功。"""
-        try:
-            result = await self.context.send_message(umo, chain)
-            return bool(result)
-        except Exception:
-            logger.exception(f"[联系管理员] 发送消息失败：{umo}")
-            return False
+        """发送消息并吞掉异常；失败时重试一次，仍失败返回 False。"""
+        for attempt in (1, 2):
+            try:
+                if await self.context.send_message(umo, chain):
+                    return True
+                logger.warning("[联系管理员] 发送未命中平台（第 %s 次）：%s", attempt, umo)
+            except Exception:
+                logger.exception(f"[联系管理员] 发送消息失败（第 {attempt} 次）：{umo}")
+            if attempt == 1:
+                await asyncio.sleep(0.5)
+        return False
 
     def _extract_content(self, event: AstrMessageEvent) -> str:
         """提取用户留言内容：纯文本 + 非文本组件摘要。"""
-        text = strip_command(event.message_str, CONTACT_COMMANDS)
+        text = sanitize_text(strip_command(event.message_str, CONTACT_COMMANDS))
 
         try:
             components = event.get_messages()
@@ -506,7 +534,9 @@ class ContactOwnerPlugin(Star):
 
         media = summarize_components(components, with_links=self.cfg.forward_media_links)
         content = "\n".join(part for part in (text.strip(), media.strip()) if part)
-        return truncate(content, self.cfg.max_content_length)
+
+        profile = profile_for(event.get_platform_name())
+        return truncate(content, content_limit(profile, self.cfg.max_content_length))
 
     def _resolve_ticket(self, target: str) -> Ticket | None:
         """按工单号或用户 ID 定位工单。"""

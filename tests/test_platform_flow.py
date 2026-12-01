@@ -121,3 +121,40 @@ def test_help_shows_identity_but_hides_admin_commands(plugin):
     assert "你的 ID：OPENID_X" in text
     assert "管理员指令" not in text
     assert "/回复" not in text
+
+
+def test_qq_official_push_uses_markdown(plugin):
+    """QQ 官方走 Markdown 排版，留言卡片应带加粗与引用。"""
+    event = FakeEvent(
+        "/联系主人 格式测试",
+        sender_id="OPENID_FMT",
+        platform="qq_official",
+        umo="qq_bot:FriendMessage:OPENID_FMT",
+    )
+    _run(plugin.cmd_contact_owner, event)
+    text = plugin.context.sent[-1][1].get_plain_text()
+    assert "**📩 新留言" in text
+    assert "> 格式测试" in text
+
+
+def test_onebot_push_stays_plain(plugin):
+    """OneBot 是纯文本平台，不能出现 Markdown 标记。"""
+    _run(plugin.cmd_contact_owner, FakeEvent("/联系主人 纯文本测试"))
+    text = plugin.context.sent[-1][1].get_plain_text()
+    assert "**" not in text
+    assert "> " not in text
+
+
+def test_rate_limit_is_per_session(plugin):
+    """同一用户在私聊与群聊各自独立限流。"""
+    for index in range(5):
+        out = _run(plugin.cmd_contact_owner, FakeEvent(f"/联系主人 私聊 {index}"))
+        assert "已送达" in out[0][1]
+
+    group_event = FakeEvent(
+        "/联系主人 群里的第一条",
+        umo="aiocqhttp:GroupMessage:555",
+        group_id="555",
+    )
+    out = _run(plugin.cmd_contact_owner, group_event)
+    assert "已送达" in out[0][1]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from astrbot_plugin_master.core.parsing import (
     parse_reply_payload,
+    sanitize_text,
     strip_command,
     summarize_components,
     truncate,
@@ -91,3 +92,18 @@ def test_truncate():
     assert truncate("abc", 10) == "abc"
     assert truncate("abcdef", 5) == "abcd…"
     assert truncate("abc", 0) == "abc"
+
+
+def test_sanitize_text_removes_control_chars():
+    assert sanitize_text("你好\x00\x07世界") == "你好世界"
+    assert sanitize_text(None) == ""
+    assert sanitize_text("  ") == ""
+
+
+def test_sanitize_text_normalizes_newlines():
+    assert sanitize_text("a\r\nb\rc") == "a\nb\nc"
+
+
+def test_sanitize_text_compresses_blank_lines():
+    assert sanitize_text("a\n\n\n\nb") == "a\n\nb"
+    assert sanitize_text("a\n\n\nb", max_blank_lines=1) == "a\nb"
