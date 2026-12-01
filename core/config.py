@@ -12,8 +12,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-# 默认主人 ID：保持与原版行为一致，用户可在 WebUI 中修改。
-DEFAULT_OWNER_IDS: tuple[str, ...] = ("3524815759",)
+# 默认不指定主人 ID：留空时回落到 AstrBot 全局管理员（配置中的 admins_id）。
+DEFAULT_OWNER_IDS: tuple[str, ...] = ()
 
 _SPLIT_PATTERN = re.compile(r"[,，;；\s]+")
 
@@ -77,8 +77,8 @@ class PluginConfig:
     所有字段都有安全默认值，配置缺失时插件仍可正常启动。
     """
 
-    owner_ids: list[str] = field(default_factory=lambda: list(DEFAULT_OWNER_IDS))
-    """主人 / 管理员 ID 列表。"""
+    owner_ids: list[str] = field(default_factory=list)
+    """主人 / 管理员 ID 列表；留空时使用 AstrBot 全局管理员（admins_id）。"""
     owner_umos: list[str] = field(default_factory=list)
     """主人会话 UMO 列表，格式 ``platform:message_type:session_id``。"""
     allow_global_admin: bool = True
@@ -110,7 +110,7 @@ class PluginConfig:
         """从 AstrBot 配置字典构造配置对象。"""
         data: Mapping[str, Any] = raw or {}
 
-        owner_ids = _as_str_list(data.get("owner_ids")) or list(DEFAULT_OWNER_IDS)
+        owner_ids = _as_str_list(data.get("owner_ids"))
         owner_umos = _as_str_list(data.get("owner_umos"))
 
         return cls(

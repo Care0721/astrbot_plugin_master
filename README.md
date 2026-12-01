@@ -14,6 +14,7 @@
 - **防刷屏**：滑动窗口限流，默认 60 秒 5 条，可配置关闭。
 - **富媒体摘要**：图片、语音、文件等非文本消息会转成 `[图片]`、`[文件: xx]` 摘要，图片可附带直链。
 - **WebUI 配置**：所有行为通过 `_conf_schema.json` 暴露在插件配置面板，无需改代码。
+- **开箱即用**：管理员 ID 默认留空，自动继承 AstrBot 全局管理员（`admins_id`）。
 - **健壮性**：所有发送都有异常兜底，单条消息失败不会影响插件运行。
 
 ## 平台兼容性
@@ -37,7 +38,7 @@
 ### QQ 官方机器人配置
 
 1. 添加机器人后，管理员先私聊机器人发送 `/留言帮助`，复制其中的 **你的 ID**（openid）。
-2. 把该 openid 填入 `owner_ids`（不是 QQ 号）。
+2. 把该 openid 填入 `owner_ids`（不是 QQ 号）；也可以直接填到 AstrBot 全局管理员并让插件配置留空。
 3. 重载插件后，用户留言即可推送到管理员私聊。
 4. 群聊留言只有在用户发言后 **5 分钟内**回复才保证送达；超时插件会提示管理员。
 5. 私聊主动消息受官方配额限制，配额耗尽时插件会提示失败原因。
@@ -98,7 +99,7 @@ Bot ：✅ 留言已送达主人（工单 #A2K7QM）。
 
 | 配置项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `owner_ids` | list | `["3524815759"]` | 管理员 ID 列表，列表内所有账号都可使用管理指令 |
+| `owner_ids` | list | `[]` | 管理员 ID 列表；**留空时使用 AstrBot 全局管理员（`admins_id`）** |
 | `owner_umos` | list | `[]` | 管理员会话 UMO，格式 `平台:消息类型:会话ID`；留空则自动学习 |
 | `allow_global_admin` | bool | `true` | 是否允许 AstrBot 全局管理员使用管理指令 |
 | `enable_at` | bool | `true` | 回复时是否 @ 用户（仅 QQ 个人号等支持 @ 的平台） |
@@ -109,6 +110,15 @@ Bot ：✅ 留言已送达主人（工单 #A2K7QM）。
 | `forward_media_links` | bool | `true` | 转发留言时附带图片链接 |
 | `list_page_size` | int | `10` | 工单列表单页数量 |
 | `history_limit` | int | `10` | 工单详情展示的消息条数 |
+
+### 关于「主人身份」
+
+`owner_ids` **默认为空**，此时插件直接使用 AstrBot 配置中的管理员 ID（`admins_id`，
+即 WebUI「配置 → 管理员 ID」），无需重复维护：
+
+- 留空：谁能用 AstrBot 管理指令，谁就能用本插件的 `/回复`、`/工单`。
+- 填写：以 `owner_ids` 为准；`allow_global_admin` 控制是否同时放行全局管理员。
+- 两者都可用时，留言优先推送给已记录的主人的私聊会话。
 
 ### 关于「主人会话」
 
@@ -152,7 +162,7 @@ A：用 `/工单详情 <工单号>` 确认消息已发出。若用户退群或�
 A：官方群聊只允许 5 分钟被动消息窗口，超时后平台会静默丢弃。请让用户重新发一条留言后再回复，插件会在超时回复时给出提示。
 
 **Q：QQ 官方的管理员 ID 填什么？**
-A：填 openid，不是 QQ 号。管理员私聊机器人发送 `/留言帮助`，消息里会显示「你的 ID」，复制到 `owner_ids` 即可。
+A：填 openid，不是 QQ 号。管理员私聊机器人发送 `/留言帮助`，消息里会显示「你的 ID」。也可以把 openid 填到 AstrBot 全局管理员，插件配置留空即可自动继承。
 
 **Q：OneBot 下 @ 不到用户？**
 A：确认 `enable_at` 开启、用户 ID 为纯数字，且适配器支持 `at` 消息段；失败时插件会自动降级为纯文本。
@@ -164,7 +174,7 @@ A：停止 AstrBot 后删除 `data/plugin_data/astrbot_plugin_master/tickets.db`
 
 ```bash
 pip install pytest ruff
-python -m pytest -q      # 55 个用例，无需安装 AstrBot
+python -m pytest -q      # 61 个用例，无需安装 AstrBot
 python -m ruff check .
 python -m ruff format --check .
 ```

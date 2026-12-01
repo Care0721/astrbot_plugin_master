@@ -59,7 +59,7 @@ def test_limiter_reset_and_cleanup():
 
 def test_config_defaults():
     cfg = PluginConfig.from_mapping(None)
-    assert cfg.owner_ids == ["3524815759"]
+    assert cfg.owner_ids == []
     assert cfg.enable_at is True
     assert cfg.rate_limit_count == 5
     assert cfg.rate_limit_window == 60

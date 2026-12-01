@@ -89,7 +89,9 @@ class ContactOwnerPlugin(Star):
         self._cleanup_task: asyncio.Task | None = None
 
         logger.info(
-            f"[联系管理员] 已加载，主人 ID={self.cfg.owner_ids}，工单库={self.store.db_path}"
+            "[联系管理员] 已加载，主人 ID=%s，工单库=%s",
+            self.cfg.owner_ids or "未配置（使用 AstrBot 全局管理员）",
+            self.store.db_path,
         )
 
     # ------------------------------------------------------------ 生命周期
@@ -340,6 +342,7 @@ class ContactOwnerPlugin(Star):
                     "主人：/工单详情 <工单号> 查看对话",
                     "主人：/回复 <工单号|用户ID> <内容> 回复用户",
                     "主人：/关闭工单 <工单号> 关闭工单",
+                    f"身份来源：{'插件 owner_ids' if self.cfg.owner_ids else 'AstrBot 全局管理员（admins_id）'}",
                 ]
             )
         yield event.plain_result("\n".join(lines))
@@ -359,15 +362,48 @@ class ContactOwnerPlugin(Star):
         return fallback
 
     def _is_owner(self, event: AstrMessageEvent) -> bool:
-        """判断发送者是否为主人或全局管理员。"""
+        """判断发送者是否为主人或全局管理员。
+
+        规则：
+        - 配置了 ``owner_ids``：列表内账号直接通过；``allow_global_admin`` 为真时
+          额外允许 AstrBot 全局管理员。
+        - 未配置 ``owner_ids``（默认）：直接使用 AstrBot 全局管理员（``admins_id``），
+          由框架在消息管道中判定，``event.is_admin()`` 即结果。
+        """
         if str(event.get_sender_id()) in self.cfg.owner_id_set:
             return True
-        if self.cfg.allow_global_admin:
-            try:
-                return bool(event.is_admin())
-            except Exception:  # pragma: no cover - 旧版本无此接口
-                return False
-        return False
+
+        try:
+            is_admin = bool(event.is_admin())
+        except Exception:  # pragma: no cover - 旧版本无此接口
+            return False
+
+        if self.cfg.owner_ids:
+            return self.cfg.allow_global_admin and is_admin
+        return is_admin
+
+    def _effective_owner_ids(self) -> list[str]:
+        """返回实际生效的主人 ID 列表。
+
+        ``owner_ids`` 留空时读取 AstrBot 全局管理员配置（``admins_id``），
+        这样插件无需重复维护一份 ID。
+        """
+        if self.cfg.owner_ids:
+            return list(self.cfg.owner_ids)
+
+        try:
+            config = self.context.get_config()
+            admins = config.get("admins_id", []) if hasattr(config, "get") else []
+        except Exception:
+            logger.exception("[联系管理员] 读取 AstrBot 全局管理员失败")
+            return []
+
+        result: list[str] = []
+        for admin in admins or []:
+            text = str(admin).strip()
+            if text and text not in result:
+                result.append(text)
+        return result
 
     def _remember_owner(self, event: AstrMessageEvent) -> None:
         """只在私聊场景记录主人会话，避免把留言推到群聊里。"""
@@ -400,7 +436,7 @@ class ContactOwnerPlugin(Star):
             # QQ 官方、OneBot 都允许用户自定义平台实例 ID。
             platform_id = platform_id_from_umo(event.unified_msg_origin)
             if platform_id:
-                for owner_id in self.cfg.owner_ids:
+                for owner_id in self._effective_owner_ids():
                     add(f"{platform_id}:FriendMessage:{owner_id}")
 
         return targets

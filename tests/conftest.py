@@ -230,15 +230,19 @@ class FakeEvent:
 class FakeContext:
     """Context 假对象，记录所有主动发送。"""
 
-    def __init__(self) -> None:
+    def __init__(self, admins: list[str] | None = None) -> None:
         self.sent: list[tuple[str, object]] = []
         self.fail_umos: set[str] = set()
+        self.config = {"admins_id": admins if admins is not None else ["3524815759"]}
 
     async def send_message(self, umo: str, chain) -> bool:
         if umo in self.fail_umos:
             return False
         self.sent.append((umo, chain))
         return True
+
+    def get_config(self, umo: str | None = None) -> dict:
+        return self.config
 
 
 async def collect(handler, event) -> list:
