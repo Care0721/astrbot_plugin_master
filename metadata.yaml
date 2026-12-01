@@ -1,6 +1,19 @@
-name: astrbot_plugin_master # 插件唯一识别名，以 astrbot_plugin_ 前缀开头
-display_name: 用户联系管理员 # 用于展示的名字，可以是方便人类阅读的名字（需要版本 >= v4.5.0，低版本不会报错，请放心填写）
-desc: 这是一个自用插件，用于用户联系bot管理员对话，指令，联系主人＋内容，回复＋【指定QQ号】＋内容，用了Gemini和Grok的力量，想改自己改吧，主人ID得自己文件配置，默认是我的嘻嘻嘻，修改了几次也算完整了，现在用户联系主人会有提示和发送成功提示，用户会收到来自bot的@加上主人留言，最终版本，以后不会修了
-version: v7.10.0 
-author: Care 
-repo: https://github.com/Care0721/astrbot_plugin_master 
+name: astrbot_plugin_master
+display_name: 联系管理员（工单）
+short_desc: 用户与管理员双向留言，支持工单、持久化、限流与跨平台回复
+desc: 用户通过 /联系主人 留言，管理员用 /回复 工单号 内容 回复。留言持久化到 SQLite，重启不丢失；支持工单列表、详情、关闭、限流防刷、图片与语音摘要转发，并可在 WebUI 中配置主人 ID 与各项行为。
+version: v8.0.0
+author: Care
+repo: https://github.com/Care0721/astrbot_plugin_master
+astrbot_version: ">=4.0.0"
+support_platforms:
+  - aiocqhttp
+  - qq_official
+  - telegram
+  - lark
+  - discord
+  - slack
+  - kook
+  - wecom
+  - dingtalk
+  - satori
